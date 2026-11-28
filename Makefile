@@ -3,6 +3,16 @@ SOLANA_CLI_VERSION = $(shell toml get ./Cargo.toml workspace.metadata.cli.solana
 
 nightly = +${RUST_TOOLCHAIN_NIGHTLY}
 
+# The Groth16 verifier program the pool calls. The tests load its SBF
+# artifact next to the pool's. Keep the revision in sync with the
+# `groth16-verifier-program` git dependencies in the Cargo.toml files.
+VERIFIER_REPO = https://github.com/solana-program/groth16-verifier-program
+VERIFIER_REV = 8bd06b4fb07f636c1872993a99f1a296b23b69fa
+VERIFIER_DIR = $(PWD)/target/groth16-verifier-program
+# The verifier builds as SBF v3, which needs solana-cli 4.2 or newer. Older
+# toolchains stop at v2: `make build-sbf-verifier VERIFIER_SBF_ARCH=v2`.
+VERIFIER_SBF_ARCH ?= v3
+
 # This is a bit tricky -- findstring returns the found string, so we're looking
 # for "directory-", returning that, and replacing "-" with "/" to change the
 # first "-" to a "/". But if it isn't found, we replace "" with "", which works
@@ -48,6 +58,17 @@ sort-check:
 
 format-rust:
 	cargo $(nightly) fmt --all $(ARGS)
+
+# Clone the verifier program at the pinned revision, build it and put its
+# artifact with the pool's.
+build-sbf-verifier:
+	@if [ ! -d "$(VERIFIER_DIR)/.git" ]; then \
+		git clone -q $(VERIFIER_REPO) "$(VERIFIER_DIR)"; \
+	fi
+	cd "$(VERIFIER_DIR)" && git fetch -q origin && git checkout -q $(VERIFIER_REV)
+	cd "$(VERIFIER_DIR)" && cargo build-sbf --arch $(VERIFIER_SBF_ARCH) --manifest-path program/Cargo.toml -- --locked $(ARGS)
+	mkdir -p target/deploy
+	cp "$(VERIFIER_DIR)/target/deploy/solana_groth16_program.so" target/deploy/
 
 build-sbf-%:
 	cargo build-sbf --manifest-path $(call make-path,$*)/Cargo.toml $(ARGS)
