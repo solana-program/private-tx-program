@@ -23,6 +23,7 @@ use {
 pub mod burn;
 pub mod initialize;
 pub mod mint;
+pub mod transfer;
 
 // The interface spells the proof size out; it must be the verifier's.
 const _: () = assert!(PROOF_SIZE == solana_groth16_verify::constants::PROOF_SIZE);
@@ -41,7 +42,7 @@ pub fn process_instruction(
         PoolInstruction::InitializePool => initialize::process(program_id, accounts, payload),
         PoolInstruction::Mint => mint::process(program_id, accounts, payload),
         PoolInstruction::Burn => burn::process(program_id, accounts, payload),
-        _ => Err(ProgramError::InvalidInstructionData),
+        PoolInstruction::Transfer => transfer::process(program_id, accounts, payload),
     }
 }
 
