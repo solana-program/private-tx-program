@@ -1183,6 +1183,7 @@ name = "private-tx-pool"
 version = "0.0.0"
 dependencies = [
  "pinocchio",
+ "private-tx-pool-interface",
  "solana-address",
 ]
 
