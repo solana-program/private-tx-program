@@ -1,7 +1,7 @@
 
 [workspace]
 resolver = "2"
-members = ["e2e", "program"]
+members = ["e2e", "interface", "program"]
 
 [workspace.package]
 authors = ["Anza Maintainers <maintainers@anza.xyz>"]
