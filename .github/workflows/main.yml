@@ -8,7 +8,7 @@ on:
 
 env:
   SBPF_PROGRAM_PACKAGES: "['program']"
-  RUST_PACKAGES: "['e2e', 'program']"
+  RUST_PACKAGES: "['e2e', 'interface', 'program']"
 
 jobs:
   set_env:
