@@ -1132,6 +1132,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pinocchio-system"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3ae2ee67b42e2ac797dd88312da473c895660e270d8093e0ba2749b885b5778"
+dependencies = [
+ "pinocchio",
+ "solana-address",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1184,6 +1194,7 @@ name = "private-tx-pool"
 version = "0.0.0"
 dependencies = [
  "pinocchio",
+ "pinocchio-system",
  "private-tx-pool-interface",
  "solana-address",
  "solana-groth16-verify",

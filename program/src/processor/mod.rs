@@ -20,6 +20,7 @@ use {
     solana_groth16_verify::Tag,
 };
 
+pub mod burn;
 pub mod initialize;
 pub mod mint;
 
@@ -39,6 +40,7 @@ pub fn process_instruction(
     match PoolInstruction::from_u8(tag).ok_or(ProgramError::InvalidInstructionData)? {
         PoolInstruction::InitializePool => initialize::process(program_id, accounts, payload),
         PoolInstruction::Mint => mint::process(program_id, accounts, payload),
+        PoolInstruction::Burn => burn::process(program_id, accounts, payload),
         _ => Err(ProgramError::InvalidInstructionData),
     }
 }
@@ -145,6 +147,80 @@ pub(crate) fn token_transfer(
         data: &data,
     };
     invoke_signed::<3, _>(&instruction, &[source, destination, authority], signers)
+}
+
+/// Records a spend: the nullifier account must be the PDA
+/// `["nullifier", pool, nullifier]`, and it is spent exactly when this
+/// program owns it. Otherwise it is brought into existence here (rent from
+/// `payer`), which is what makes a second spend fail.
+///
+/// A balance alone does not mean spent, and the account is not made with
+/// `create_account`, which fails on a target with a nonzero balance: anyone
+/// can transfer lamports to any address, so either would let one lamport
+/// sent to the PDA of a nullifier seen in a pending or failed transaction
+/// lock its note forever. Top up to rent-exemption if needed, then
+/// `allocate` and `assign`, each signed with the PDA seeds, as the
+/// verifier's `Publish` does.
+pub(crate) fn record_nullifier(
+    program_id: &Address,
+    pool: &AccountView,
+    payer: &AccountView,
+    nullifier_account: &mut AccountView,
+    nullifier: &[u8; 32],
+) -> ProgramResult {
+    use {
+        pinocchio::{
+            cpi::Seed,
+            sysvars::{rent::Rent, Sysvar},
+        },
+        pinocchio_system::instructions::{Allocate, Assign, Transfer},
+        private_tx_pool_interface::state::{
+            NULLIFIER_ACCOUNT_LEN, NULLIFIER_DISCRIMINATOR, NULLIFIER_SEED,
+        },
+    };
+    let (expected, bump) = Address::find_program_address(
+        &[NULLIFIER_SEED, pool.address().as_ref(), nullifier],
+        program_id,
+    );
+    if nullifier_account.address() != &expected {
+        return Err(PoolError::NullifierAddressMismatch.into());
+    }
+    if nullifier_account.owned_by(program_id) {
+        return Err(PoolError::NullifierAlreadySpent.into());
+    }
+
+    let required = Rent::get()?.try_minimum_balance(NULLIFIER_ACCOUNT_LEN)?;
+    let shortfall = required.saturating_sub(nullifier_account.lamports());
+    if shortfall > 0 {
+        Transfer {
+            from: payer,
+            to: nullifier_account,
+            lamports: shortfall,
+        }
+        .invoke()?;
+    }
+
+    let bump = [bump];
+    let seeds = [
+        Seed::from(NULLIFIER_SEED),
+        Seed::from(pool.address().as_ref()),
+        Seed::from(nullifier.as_slice()),
+        Seed::from(&bump),
+    ];
+    let signer = Signer::from(&seeds);
+    let signers = core::slice::from_ref(&signer);
+    Allocate {
+        account: nullifier_account,
+        space: NULLIFIER_ACCOUNT_LEN as u64,
+    }
+    .invoke_signed(signers)?;
+    Assign {
+        account: nullifier_account,
+        owner: program_id,
+    }
+    .invoke_signed(signers)?;
+    nullifier_account.try_borrow_mut()?[0] = NULLIFIER_DISCRIMINATOR;
+    Ok(())
 }
 
 /// Splits a fixed-size prefix off `payload`.

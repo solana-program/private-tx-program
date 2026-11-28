@@ -20,9 +20,10 @@ crate-type = ["cdylib", "lib"]
 no-entrypoint = []
 
 [dependencies]
-# `copy` makes `AccountView` `Copy`; `cpi` is the verifier and token-program
-# invocations.
+# `copy` makes `AccountView` `Copy`; `cpi` is the verifier, token-program and
+# system-program invocations.
 pinocchio = { version = "0.11.2", default-features = false, features = ["copy", "cpi"] }
+pinocchio-system = "0.6.1"
 private-tx-pool-interface = { path = "../interface" }
 # The verifier's instruction tag and wire sizes.
 solana-groth16-verify = { git = "https://github.com/solana-program/groth16-verifier-program", rev = "8bd06b4fb07f636c1872993a99f1a296b23b69fa", default-features = false }
