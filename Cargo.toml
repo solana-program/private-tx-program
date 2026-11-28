@@ -15,7 +15,7 @@ level = "warn"
 check-cfg = [
     'cfg(target_os, values("solana"))',
     'cfg(target_arch, values("bpf"))',
-    'cfg(feature, values("no-entrypoint"))',
+    'cfg(feature, values("client", "no-entrypoint"))',
 ]
 
 [workspace.metadata.spellcheck]

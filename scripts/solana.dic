@@ -1,4 +1,4 @@
-22
+24
 entrypoint
 config
 BN254
@@ -13,7 +13,9 @@ allocator/S
 ciphertext/S
 circom
 decrypt/SGD
+iff
 interoperate
+lamport/S
 nullifier/S
 prover
 sighash

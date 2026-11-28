@@ -23,6 +23,7 @@
 
 pub mod error;
 pub mod hash;
+pub mod instruction;
 pub mod state;
 pub mod statement;
 
