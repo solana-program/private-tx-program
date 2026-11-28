@@ -1,4 +1,4 @@
-24
+25
 entrypoint
 config
 BN254
@@ -10,6 +10,7 @@ SPL
 Solana
 TODO
 allocator/S
+arkworks
 ciphertext/S
 circom
 decrypt/SGD
