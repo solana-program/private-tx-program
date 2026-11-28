@@ -1,4 +1,4 @@
-20
+22
 entrypoint
 config
 BN254
@@ -12,8 +12,10 @@ TODO
 allocator/S
 ciphertext/S
 circom
+decrypt/SGD
 interoperate
 nullifier/S
+prover
 sighash
 syscall/S
 unshield/SGD

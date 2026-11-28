@@ -24,6 +24,7 @@
 pub mod error;
 pub mod hash;
 pub mod state;
+pub mod statement;
 
 use solana_address::Address;
 

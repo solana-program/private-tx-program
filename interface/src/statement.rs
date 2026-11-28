@@ -1,0 +1,333 @@
+//! What each proof claims: the public inputs of the three circuits.
+//!
+//! A proof is checked against a list of *public inputs*, the values both
+//! the prover and the verifier see. The program never takes that list from
+//! the caller. It rebuilds it here from the instruction data, the accounts
+//! and the pool's own state, so a proof is only accepted for the exact
+//! instruction it was made for: change the amount, the destination or a
+//! ciphertext and the list changes, and the proof no longer verifies.
+//!
+//! Whoever makes a proof builds the same list with the same functions.
+
+use {
+    crate::hash::{address_halves, domain, poseidon, u64_to_field, FIELD_SIZE, MAX_INPUTS},
+    solana_program_error::ProgramError,
+};
+
+/// Size of a Groth16 proof as the verifier takes it: `A (64) ‖ B (128) ‖ C (64)`.
+pub const PROOF_SIZE: usize = 256;
+
+/// Most public inputs any circuit has ([`Circuit::Transfer`]).
+pub const MAX_PUBLIC_INPUTS: usize = 7;
+
+/// The three circuits, one per instruction that takes a proof. A pool pins
+/// one verifying key for each when it is created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Circuit {
+    /// A new note holds exactly the deposited amount.
+    Mint,
+    /// A note in the tree is spent for a public amount.
+    Burn,
+    /// Two notes in the tree are spent and two new ones hold the same total.
+    Transfer,
+}
+
+impl Circuit {
+    pub const ALL: [Self; 3] = [Self::Mint, Self::Burn, Self::Transfer];
+
+    /// How many public inputs the circuit has.
+    pub const fn num_public_inputs(self) -> usize {
+        match self {
+            Self::Mint => 3,
+            Self::Burn => 5,
+            Self::Transfer => MAX_PUBLIC_INPUTS,
+        }
+    }
+}
+
+/// Sizes of the ciphertexts an instruction carries.
+///
+/// Every output note travels with two ciphertexts: one only its recipient
+/// can open, and one only the custodian's audit key can open. The program
+/// does not decrypt either. It hashes them into the public inputs, so the
+/// proof covers exactly the bytes that were published.
+pub mod blob {
+    /// Recipient blob: `compressed ephemeral key (32) ‖ ciphertext (51)`.
+    pub const RECIPIENT_LEN: usize = 32 + 8 + 11 + 32;
+    /// Ciphertext field elements per note in the audit blob.
+    pub const AUDIT_ELEMENTS: usize = 3;
+    /// Audit blob for `n` notes: `ephemeral key (64) ‖ 3·n elements (32 each)`.
+    #[allow(clippy::arithmetic_side_effects)]
+    pub const fn audit_len(notes: usize) -> usize {
+        64 + 32 * AUDIT_ELEMENTS * notes
+    }
+    /// Bytes of recipient blobs per field element of `enc_hash`.
+    pub const CHUNK: usize = 31;
+}
+
+/// `enc_hash` of the recipient blobs: `Poseidon(ENCH, chunks)` where the
+/// concatenated blobs are cut into 31-byte big-endian chunks, zero-padded.
+/// At most 11 chunks (341 bytes), the hash's width less the tag.
+#[allow(clippy::arithmetic_side_effects)]
+pub fn enc_hash(blobs: &[u8]) -> Result<[u8; FIELD_SIZE], ProgramError> {
+    let n = blobs.len().div_ceil(blob::CHUNK);
+    if n >= MAX_INPUTS {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let mut chunks = [[0u8; FIELD_SIZE]; MAX_INPUTS - 1];
+    for (chunk, bytes) in chunks.iter_mut().zip(blobs.chunks(blob::CHUNK)) {
+        chunk[1..1 + bytes.len()].copy_from_slice(bytes);
+    }
+    let mut inputs: [&[u8]; MAX_INPUTS] = [&[]; MAX_INPUTS];
+    inputs[0] = &domain::ENCH;
+    for (input, chunk) in inputs[1..].iter_mut().zip(&chunks) {
+        *input = chunk;
+    }
+    poseidon(&inputs[..1 + n])
+}
+
+/// `audit_hash`: `Poseidon(AUDIT, apk.x, apk.y, epk.x, epk.y, c..., extra...)`
+/// over an audit blob (`epk ‖ c...`, 32-byte elements) and the pool's audit
+/// key. At most 12 inputs in all.
+#[allow(clippy::arithmetic_side_effects)]
+pub fn audit_hash(
+    audit_pk: &[u8; 64],
+    audit_blob: &[u8],
+    extra: &[[u8; FIELD_SIZE]],
+) -> Result<[u8; FIELD_SIZE], ProgramError> {
+    if audit_blob.len() < 64 || !audit_blob.len().is_multiple_of(FIELD_SIZE) {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let elements = audit_blob.len() / FIELD_SIZE;
+    let n = 1 + 2 + elements + extra.len();
+    if n > MAX_INPUTS {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+    let mut inputs: [&[u8]; MAX_INPUTS] = [&[]; MAX_INPUTS];
+    inputs[0] = &domain::AUDIT;
+    inputs[1] = &audit_pk[..32];
+    inputs[2] = &audit_pk[32..];
+    let rest = audit_blob
+        .chunks(FIELD_SIZE)
+        .chain(extra.iter().map(|e| e.as_slice()));
+    for (input, element) in inputs[3..].iter_mut().zip(rest) {
+        *input = element;
+    }
+    poseidon(&inputs[..n])
+}
+
+/// The burn sighash, which the note's owner signs inside the proof:
+///
+/// ```text
+/// Poseidon(SIGHASH, pool[0:16], pool[16:32], destination[0:16], destination[16:32], nullifier, value)
+/// ```
+pub fn burn_sighash(
+    pool: &[u8; 32],
+    destination: &[u8; 32],
+    nullifier: &[u8; FIELD_SIZE],
+    value: u64,
+) -> Result<[u8; FIELD_SIZE], ProgramError> {
+    let [p0, p1] = address_halves(pool);
+    let [d0, d1] = address_halves(destination);
+    let v = u64_to_field(value);
+    poseidon(&[&domain::SIGHASH, &p0, &p1, &d0, &d1, nullifier, &v])
+}
+
+/// The transfer sighash, which both input notes' owners sign inside the
+/// proof:
+/// `Poseidon(TSIGHASH, pool halves, nf_0, nf_1, cm_0, cm_1, audit_hash, enc_hash)`.
+pub fn transfer_sighash(
+    pool: &[u8; 32],
+    nullifiers: &[[u8; FIELD_SIZE]; 2],
+    commitments: &[[u8; FIELD_SIZE]; 2],
+    audit_hash: &[u8; FIELD_SIZE],
+    enc_hash: &[u8; FIELD_SIZE],
+) -> Result<[u8; FIELD_SIZE], ProgramError> {
+    let [p0, p1] = address_halves(pool);
+    poseidon(&[
+        &domain::TSIGHASH,
+        &p0,
+        &p1,
+        &nullifiers[0],
+        &nullifiers[1],
+        &commitments[0],
+        &commitments[1],
+        audit_hash,
+        enc_hash,
+    ])
+}
+
+/// Public inputs of [`Circuit::Mint`]: `(commitment, value, audit_hash)`.
+///
+/// `audit_hash` covers the audit blob, the pool's audit key and the hash of
+/// the recipient blob, so both ciphertexts are the ones the proof was made
+/// over.
+pub fn mint_public_inputs(
+    audit_pk: &[u8; 64],
+    commitment: &[u8; FIELD_SIZE],
+    value: u64,
+    audit_blob: &[u8; blob::audit_len(1)],
+    enc_blob: &[u8; blob::RECIPIENT_LEN],
+) -> Result<[[u8; FIELD_SIZE]; 3], ProgramError> {
+    let enc = enc_hash(enc_blob)?;
+    let audit = audit_hash(audit_pk, audit_blob, &[enc])?;
+    Ok([*commitment, u64_to_field(value), audit])
+}
+
+/// Public inputs of [`Circuit::Burn`]:
+/// `(root, nullifier, value, forced, sighash)`.
+///
+/// The sighash names the pool and the destination token account, so the
+/// proof is only good for this pool and this destination.
+pub fn burn_public_inputs(
+    pool: &[u8; 32],
+    destination: &[u8; 32],
+    root: &[u8; FIELD_SIZE],
+    nullifier: &[u8; FIELD_SIZE],
+    value: u64,
+    forced: bool,
+) -> Result<[[u8; FIELD_SIZE]; 5], ProgramError> {
+    let sighash = burn_sighash(pool, destination, nullifier, value)?;
+    Ok([
+        *root,
+        *nullifier,
+        u64_to_field(value),
+        u64_to_field(forced as u64),
+        sighash,
+    ])
+}
+
+/// Public inputs of [`Circuit::Transfer`]:
+/// `(root, nf_0, nf_1, cm_0, cm_1, audit_hash, sighash)`.
+///
+/// The sighash covers the pool, the nullifiers, the commitments and both
+/// sets of ciphertexts, so nothing in the instruction can change without
+/// the proof failing.
+pub fn transfer_public_inputs(
+    pool: &[u8; 32],
+    audit_pk: &[u8; 64],
+    root: &[u8; FIELD_SIZE],
+    nullifiers: &[[u8; FIELD_SIZE]; 2],
+    commitments: &[[u8; FIELD_SIZE]; 2],
+    audit_blob: &[u8; blob::audit_len(2)],
+    enc_blobs: &[u8; 2 * blob::RECIPIENT_LEN],
+) -> Result<[[u8; FIELD_SIZE]; 7], ProgramError> {
+    let audit = audit_hash(audit_pk, audit_blob, &[])?;
+    let enc = enc_hash(enc_blobs)?;
+    let sighash = transfer_sighash(pool, nullifiers, commitments, &audit, &enc)?;
+    Ok([
+        *root,
+        nullifiers[0],
+        nullifiers[1],
+        commitments[0],
+        commitments[1],
+        audit,
+        sighash,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn element(i: u8) -> [u8; 32] {
+        let mut e = [0u8; 32];
+        e[31] = i;
+        e
+    }
+
+    #[test]
+    fn input_counts_match_the_circuits() {
+        let pool = [1u8; 32];
+        let apk = [0u8; 64];
+        let mint =
+            mint_public_inputs(&apk, &element(1), 5, &[0; 160], &[0; blob::RECIPIENT_LEN]).unwrap();
+        let burn = burn_public_inputs(&pool, &[2; 32], &element(1), &element(2), 5, false).unwrap();
+        let transfer = transfer_public_inputs(
+            &pool,
+            &apk,
+            &element(1),
+            &[element(2), element(3)],
+            &[element(4), element(5)],
+            &[0; 256],
+            &[0; 2 * blob::RECIPIENT_LEN],
+        )
+        .unwrap();
+        assert_eq!(mint.len(), Circuit::Mint.num_public_inputs());
+        assert_eq!(burn.len(), Circuit::Burn.num_public_inputs());
+        assert_eq!(transfer.len(), Circuit::Transfer.num_public_inputs());
+    }
+
+    /// A burn proof is tied to its pool, destination, nullifier and value.
+    #[test]
+    fn burn_sighash_binds_every_field() {
+        let base = burn_sighash(&[1; 32], &[2; 32], &element(3), 4).unwrap();
+        assert_ne!(
+            base,
+            burn_sighash(&[9; 32], &[2; 32], &element(3), 4).unwrap()
+        );
+        assert_ne!(
+            base,
+            burn_sighash(&[1; 32], &[9; 32], &element(3), 4).unwrap()
+        );
+        assert_ne!(
+            base,
+            burn_sighash(&[1; 32], &[2; 32], &element(9), 4).unwrap()
+        );
+        assert_ne!(
+            base,
+            burn_sighash(&[1; 32], &[2; 32], &element(3), 9).unwrap()
+        );
+    }
+
+    /// One flipped ciphertext byte changes the mint statement.
+    #[test]
+    fn mint_statement_covers_both_ciphertexts() {
+        let apk = [0u8; 64];
+        let audit = [0u8; 160];
+        let enc = [0u8; blob::RECIPIENT_LEN];
+        let base = mint_public_inputs(&apk, &element(1), 5, &audit, &enc).unwrap();
+
+        let mut audit2 = audit;
+        audit2[159] = 1;
+        assert_ne!(
+            base,
+            mint_public_inputs(&apk, &element(1), 5, &audit2, &enc).unwrap()
+        );
+
+        let mut enc2 = enc;
+        enc2[0] = 1;
+        assert_ne!(
+            base,
+            mint_public_inputs(&apk, &element(1), 5, &audit, &enc2).unwrap()
+        );
+    }
+
+    #[test]
+    fn enc_hash_takes_at_most_eleven_chunks() {
+        assert!(enc_hash(&[0u8; 11 * blob::CHUNK]).is_ok());
+        assert_eq!(
+            enc_hash(&[0u8; 11 * blob::CHUNK + 1]),
+            Err(ProgramError::InvalidInstructionData)
+        );
+    }
+
+    #[test]
+    fn audit_hash_rejects_ragged_and_oversized_blobs() {
+        let apk = [0u8; 64];
+        assert_eq!(
+            audit_hash(&apk, &[0u8; 65], &[]),
+            Err(ProgramError::InvalidInstructionData)
+        );
+        assert_eq!(
+            audit_hash(&apk, &[0u8; 32], &[]),
+            Err(ProgramError::InvalidInstructionData)
+        );
+        // 3 fixed inputs + 9 elements is the limit.
+        assert!(audit_hash(&apk, &[0u8; 9 * 32], &[]).is_ok());
+        assert_eq!(
+            audit_hash(&apk, &[0u8; 9 * 32], &[[0u8; 32]]),
+            Err(ProgramError::InvalidInstructionData)
+        );
+    }
+}
