@@ -9,5 +9,20 @@ license = { workspace = true }
 edition = { workspace = true }
 publish = false
 
+[dependencies]
+mollusk-svm = "0.13.4"
+mollusk-svm-programs-token = "0.13.4"
+private-tx-mock-prover = { path = "../mock" }
+private-tx-pool-interface = { path = "../interface", features = ["client"] }
+sha2 = "0.10.8"
+solana-account = "3.4.0"
+solana-address = "2.9.0"
+# The verifier's instruction builders, to register the mock keys. Same
+# revision as the program's dependency and `VERIFIER_REV` in the Makefile.
+solana-groth16-verify = { git = "https://github.com/solana-program/groth16-verifier-program", rev = "8bd06b4fb07f636c1872993a99f1a296b23b69fa", default-features = false, features = ["instruction"] }
+solana-instruction = "3.3.0"
+solana-program-error = "3.0.1"
+spl-token-interface = "2.0.0"
+
 [lints]
 workspace = true
