@@ -21,7 +21,7 @@ no-entrypoint = []
 
 [dependencies]
 pinocchio = { version = "0.11.2", default-features = false }
-solana-address = { version = "2.9.0", features = ["decode"] }
+solana-address = { version = "2.9.1", features = ["decode"] }
 
 [lints]
 workspace = true
