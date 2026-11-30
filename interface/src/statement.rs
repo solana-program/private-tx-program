@@ -87,41 +87,54 @@ pub mod blob {
     pub const CHUNK: usize = 31;
 }
 
-/// `enc_hash` of the recipient blobs: `Poseidon(ENCH, chunks)` where the
-/// concatenated blobs are cut into 31-byte big-endian chunks, zero-padded.
-/// At most 11 chunks (341 bytes), the hash's width less the tag.
+/// `enc_hash` of the recipient blobs: `Poseidon(ENCH, len, chunks...)`,
+/// where `len` is the byte length of the concatenated blobs and the chunks
+/// are those bytes cut into 31-byte pieces, each left-aligned in its 31
+/// bytes, zero-padded on the right, and read as a big-endian integer.
+///
+/// `len` is what keeps the padding unambiguous: without it `b` and
+/// `b ‖ 00` would hash alike whenever they need the same number of
+/// chunks. At most 10 chunks (310 bytes), the hash's width less the tag and
+/// `len`.
 #[allow(clippy::arithmetic_side_effects)]
 pub fn enc_hash(blobs: &[u8]) -> Result<[u8; FIELD_SIZE], ProgramError> {
+    const MAX_CHUNKS: usize = MAX_INPUTS - 2;
     let n = blobs.len().div_ceil(blob::CHUNK);
-    if n >= MAX_INPUTS {
+    if n > MAX_CHUNKS {
         return Err(ProgramError::InvalidInstructionData);
     }
-    let mut chunks = [[0u8; FIELD_SIZE]; MAX_INPUTS - 1];
+    let len = u64_to_field(blobs.len() as u64);
+    let mut chunks = [[0u8; FIELD_SIZE]; MAX_CHUNKS];
     for (chunk, bytes) in chunks.iter_mut().zip(blobs.chunks(blob::CHUNK)) {
         chunk[1..1 + bytes.len()].copy_from_slice(bytes);
     }
     let mut inputs: [&[u8]; MAX_INPUTS] = [&[]; MAX_INPUTS];
     inputs[0] = &domain::ENCH;
-    for (input, chunk) in inputs[1..].iter_mut().zip(&chunks) {
+    inputs[1] = &len;
+    for (input, chunk) in inputs[2..].iter_mut().zip(&chunks) {
         *input = chunk;
     }
-    poseidon(&inputs[..1 + n])
+    poseidon(&inputs[..2 + n])
 }
 
-/// `audit_hash`: `Poseidon(AUDIT, apk.x, apk.y, epk.x, epk.y, c..., extra...)`
-/// over an audit blob (`epk ‖ c...`, 32-byte elements) and the pool's audit
-/// key. At most 12 inputs in all.
+/// `audit_hash`: `Poseidon(AUDIT, apk.x, apk.y, epk.x, epk.y, c..., enc_hash)`
+/// over the pool's audit key, an audit blob (`epk ‖ c...`, 32-byte
+/// elements) and the [`enc_hash`] of the recipient blobs.
+///
+/// Every circuit binds its ciphertexts the same way: this one hash covers
+/// both the audit and the recipient ciphertexts. The blob holds at most 8
+/// elements, which leaves the hash at 12 inputs.
 #[allow(clippy::arithmetic_side_effects)]
 pub fn audit_hash(
     audit_pk: &[u8; 64],
     audit_blob: &[u8],
-    extra: &[[u8; FIELD_SIZE]],
+    enc_hash: &[u8; FIELD_SIZE],
 ) -> Result<[u8; FIELD_SIZE], ProgramError> {
     if audit_blob.len() < 64 || !audit_blob.len().is_multiple_of(FIELD_SIZE) {
         return Err(ProgramError::InvalidInstructionData);
     }
     let elements = audit_blob.len() / FIELD_SIZE;
-    let n = 1 + 2 + elements + extra.len();
+    let n = 1 + 2 + elements + 1;
     if n > MAX_INPUTS {
         return Err(ProgramError::InvalidInstructionData);
     }
@@ -129,12 +142,10 @@ pub fn audit_hash(
     inputs[0] = &domain::AUDIT;
     inputs[1] = &audit_pk[..32];
     inputs[2] = &audit_pk[32..];
-    let rest = audit_blob
-        .chunks(FIELD_SIZE)
-        .chain(extra.iter().map(|e| e.as_slice()));
-    for (input, element) in inputs[3..].iter_mut().zip(rest) {
+    for (input, element) in inputs[3..].iter_mut().zip(audit_blob.chunks(FIELD_SIZE)) {
         *input = element;
     }
+    inputs[n - 1] = enc_hash;
     poseidon(&inputs[..n])
 }
 
@@ -156,14 +167,13 @@ pub fn burn_sighash(
 }
 
 /// The transfer sighash, which both input notes' owners sign inside the
-/// proof:
-/// `Poseidon(TSIGHASH, pool halves, nf_0, nf_1, cm_0, cm_1, audit_hash, enc_hash)`.
+/// proof: `Poseidon(TSIGHASH, pool halves, nf_0, nf_1, cm_0, cm_1, audit_hash)`.
+/// `audit_hash` covers both sets of ciphertexts ([`audit_hash`]).
 pub fn transfer_sighash(
     pool: &[u8; 32],
     nullifiers: &[[u8; FIELD_SIZE]; 2],
     commitments: &[[u8; FIELD_SIZE]; 2],
     audit_hash: &[u8; FIELD_SIZE],
-    enc_hash: &[u8; FIELD_SIZE],
 ) -> Result<[u8; FIELD_SIZE], ProgramError> {
     let [p0, p1] = address_halves(pool);
     poseidon(&[
@@ -175,7 +185,6 @@ pub fn transfer_sighash(
         &commitments[0],
         &commitments[1],
         audit_hash,
-        enc_hash,
     ])
 }
 
@@ -193,7 +202,7 @@ pub fn mint_public_inputs(
 ) -> Result<[[u8; FIELD_SIZE]; 3], ProgramError> {
     check_canonical(&[commitment])?;
     let enc = enc_hash(enc_blob)?;
-    let audit = audit_hash(audit_pk, audit_blob, &[enc])?;
+    let audit = audit_hash(audit_pk, audit_blob, &enc)?;
     Ok([*commitment, u64_to_field(value), audit])
 }
 
@@ -224,9 +233,9 @@ pub fn burn_public_inputs(
 /// Public inputs of [`Circuit::Transfer`]:
 /// `(root, nf_0, nf_1, cm_0, cm_1, audit_hash, sighash)`.
 ///
-/// The sighash covers the pool, the nullifiers, the commitments and both
-/// sets of ciphertexts, so nothing in the instruction can change without
-/// the proof failing.
+/// The sighash covers the pool, the nullifiers, the commitments and, through
+/// `audit_hash`, both sets of ciphertexts, so nothing in the instruction can
+/// change without the proof failing.
 pub fn transfer_public_inputs(
     pool: &[u8; 32],
     audit_pk: &[u8; 64],
@@ -243,9 +252,9 @@ pub fn transfer_public_inputs(
         &commitments[0],
         &commitments[1],
     ])?;
-    let audit = audit_hash(audit_pk, audit_blob, &[])?;
     let enc = enc_hash(enc_blobs)?;
-    let sighash = transfer_sighash(pool, nullifiers, commitments, &audit, &enc)?;
+    let audit = audit_hash(audit_pk, audit_blob, &enc)?;
+    let sighash = transfer_sighash(pool, nullifiers, commitments, &audit)?;
     Ok([
         *root,
         nullifiers[0],
@@ -338,29 +347,44 @@ mod tests {
     }
 
     #[test]
-    fn enc_hash_takes_at_most_eleven_chunks() {
-        assert!(enc_hash(&[0u8; 11 * blob::CHUNK]).is_ok());
+    fn enc_hash_takes_at_most_ten_chunks() {
+        assert!(enc_hash(&[0u8; 10 * blob::CHUNK]).is_ok());
         assert_eq!(
-            enc_hash(&[0u8; 11 * blob::CHUNK + 1]),
+            enc_hash(&[0u8; 10 * blob::CHUNK + 1]),
             Err(ProgramError::InvalidInstructionData)
         );
+    }
+
+    /// Trailing zero bytes that fit in the last chunk's padding still
+    /// change the hash: the length is hashed in.
+    #[test]
+    fn enc_hash_binds_the_length() {
+        let b = [7u8; 40];
+        assert_ne!(enc_hash(&b[..39]).unwrap(), {
+            let mut c = [0u8; 40];
+            c[..39].copy_from_slice(&b[..39]);
+            enc_hash(&c).unwrap()
+        });
     }
 
     #[test]
     fn audit_hash_rejects_ragged_and_oversized_blobs() {
         let apk = [0u8; 64];
+        let enc = [0u8; 32];
         assert_eq!(
-            audit_hash(&apk, &[0u8; 65], &[]),
+            audit_hash(&apk, &[0u8; 65], &enc),
             Err(ProgramError::InvalidInstructionData)
         );
         assert_eq!(
-            audit_hash(&apk, &[0u8; 32], &[]),
+            audit_hash(&apk, &[0u8; 32], &enc),
             Err(ProgramError::InvalidInstructionData)
         );
-        // 3 fixed inputs + 9 elements is the limit.
-        assert!(audit_hash(&apk, &[0u8; 9 * 32], &[]).is_ok());
+        // 3 fixed inputs + 8 elements + enc_hash is the limit, and the
+        // transfer's two-note blob is exactly 8 elements.
+        assert_eq!(blob::audit_len(2), 8 * 32);
+        assert!(audit_hash(&apk, &[0u8; 8 * 32], &enc).is_ok());
         assert_eq!(
-            audit_hash(&apk, &[0u8; 9 * 32], &[[0u8; 32]]),
+            audit_hash(&apk, &[0u8; 9 * 32], &enc),
             Err(ProgramError::InvalidInstructionData)
         );
     }

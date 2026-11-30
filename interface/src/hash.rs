@@ -59,11 +59,11 @@ pub mod domain {
     pub const NODE: [u8; 32] = tag(b"privtx/node");
     /// Burn sighash: `Poseidon(SIGHASH, pool halves, destination halves, nullifier, value)`.
     pub const SIGHASH: [u8; 32] = tag(b"privtx/sighash");
-    /// Transfer sighash: `Poseidon(TSIGHASH, pool halves, nf_0, nf_1, cm_0, cm_1, audit_hash, enc_hash)`.
+    /// Transfer sighash: `Poseidon(TSIGHASH, pool halves, nf_0, nf_1, cm_0, cm_1, audit_hash)`.
     pub const TSIGHASH: [u8; 32] = tag(b"privtx/tsighash");
-    /// Audit statement: `Poseidon(AUDIT, apk, epk, ciphertext elements..., extra...)`.
+    /// Ciphertext binding: `Poseidon(AUDIT, apk, epk, ciphertext elements..., enc_hash)`.
     pub const AUDIT: [u8; 32] = tag(b"privtx/audit");
-    /// Recipient ciphertext binding: `Poseidon(ENCH, 31-byte chunks of the blobs)`.
+    /// Recipient ciphertexts: `Poseidon(ENCH, byte length, 31-byte chunks of the blobs)`.
     pub const ENCH: [u8; 32] = tag(b"privtx/ench");
 
     /// The name right-aligned in 32 bytes: its big-endian integer.
