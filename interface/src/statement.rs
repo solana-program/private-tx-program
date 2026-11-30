@@ -21,7 +21,8 @@ pub const PROOF_SIZE: usize = 256;
 pub const MAX_PUBLIC_INPUTS: usize = 7;
 
 /// The three circuits, one per instruction that takes a proof. A pool pins
-/// one verifying key for each when it is created.
+/// one verifying key for each when it is created. Why three rather than one
+/// transfer circuit is covered in the crate's README.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Circuit {
     /// A new note holds exactly the deposited amount.
@@ -36,6 +37,25 @@ impl Circuit {
     pub const ALL: [Self; 3] = [Self::Mint, Self::Burn, Self::Transfer];
 
     /// How many public inputs the circuit has.
+    ///
+    /// A public input is one field element the verifier checks the proof
+    /// against. Everything else the proof is about (amounts, owner keys,
+    /// Merkle paths, randomness) stays in the private witness. The count is
+    /// not a count of notes: each spent note adds a nullifier and each new
+    /// note a commitment, but the root, the public amount and the hashes
+    /// that bind larger data (`audit_hash`, `sighash`) take one each:
+    ///
+    /// | circuit  | n | inputs                                              |
+    /// | -------- | - | --------------------------------------------------- |
+    /// | Mint     | 3 | `cm, value, audit_hash`                             |
+    /// | Burn     | 5 | `root, nf, value, forced, sighash`                  |
+    /// | Transfer | 7 | `root, nf_0, nf_1, cm_0, cm_1, audit_hash, sighash` |
+    ///
+    /// The circuit's verifying key fixes this count, so the lists the
+    /// `*_public_inputs` functions build must be exactly this long. Each
+    /// input also costs one scalar multiplication in the verifier, which is
+    /// why larger data is hashed into one input rather than passed piece by
+    /// piece.
     pub const fn num_public_inputs(self) -> usize {
         match self {
             Self::Mint => 3,
