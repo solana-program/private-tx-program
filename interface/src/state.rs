@@ -22,7 +22,7 @@
 //! [2400 .. 4448]  roots[ROOT_HISTORY]  ring of recent roots, BE field elements
 //! ```
 //!
-//! The offsets are for [`DEPTH`] = 32 and [`ROOT_HISTORY`] = 64. Everything
+//! The offsets are for a [`DEPTH`] of 32 and a [`ROOT_HISTORY`] of 64. Everything
 //! from `filled` on moves with those two; the code derives every offset from
 //! them, and a compile-time check fails if this table falls out of date.
 //!
@@ -32,7 +32,7 @@
 //!
 //! # The commitment tree
 //!
-//! The tree has `2^DEPTH` leaves ([`DEPTH`] = 32) but the account stores
+//! The tree has `2^DEPTH` leaves ([`DEPTH`] is 32) but the account stores
 //! none of them, only `2 * DEPTH` hashes. That works because leaves are only ever appended, left to right.
 //! Appending a leaf changes just the nodes on its path to the root, and
 //! each of those is the hash of the path node below it and a sibling. Every
@@ -208,7 +208,7 @@ pub struct PoolConfig {
 ///   PDA `[VAULT_SEED, pool]`.
 ///
 /// The view reads and writes fields at fixed offsets in the borrowed bytes,
-/// with no (de)serialization, so the program works on the account in place.
+/// without deserializing them, so the program works on the account in place.
 pub struct Pool<'a> {
     data: &'a mut [u8],
 }

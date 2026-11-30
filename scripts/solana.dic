@@ -1,4 +1,4 @@
-28
+31
 entrypoint
 config
 BN254
@@ -27,3 +27,6 @@ plaintext/S
 Zcash
 diversifier/S
 unlinkable
+subtree/SM
+README
+deserialize/DGRS
