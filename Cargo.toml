@@ -5,7 +5,7 @@ members = ["e2e", "program"]
 
 [workspace.package]
 authors = ["Anza Maintainers <maintainers@anza.xyz>"]
-repository = "https://github.com/zz-sol/private-tx-program"
+repository = "https://github.com/solana-program/private-tx-program"
 homepage = "https://anza.xyz/"
 license = "Apache-2.0"
 edition = "2021"
@@ -14,7 +14,6 @@ edition = "2021"
 level = "warn"
 check-cfg = [
     'cfg(target_os, values("solana"))',
-    'cfg(target_arch, values("bpf"))',
     'cfg(feature, values("no-entrypoint"))',
 ]
 
