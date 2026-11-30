@@ -219,6 +219,11 @@ mod builders {
     /// blobs]`. `root_slot` is the root's position in the pool's history
     /// ([`Pool::find_root`](crate::state::Pool::find_root)). Accounts: pool (w), payer (s, w), nullifier PDA 0 (w),
     /// nullifier PDA 1 (w), system program, verifier program, transfer key.
+    ///
+    /// `payer` must also be the transaction's fee payer. With compute-budget
+    /// instructions the transfer only just fits a legacy transaction; a
+    /// separate fee payer adds a signature and an account and
+    /// pushes it past the 1232-byte limit.
     #[allow(clippy::too_many_arguments)]
     pub fn transfer(
         pool: &Address,
@@ -276,13 +281,17 @@ mod tests {
 
     #[cfg(feature = "client")]
     mod builders {
+        extern crate alloc;
+
         use {
             super::*,
             crate::{
                 state::PoolConfig,
                 statement::{blob, PROOF_SIZE},
             },
+            alloc::vec,
             solana_address::Address,
+            solana_instruction::Instruction,
         };
 
         fn config() -> PoolConfig {
@@ -300,8 +309,9 @@ mod tests {
             }
         }
 
-        /// A transfer and a compute-budget instruction must fit one legacy
-        /// transaction, which is why it names its root by slot.
+        /// Instruction data lengths. A transfer names its root by slot,
+        /// not by value, to fit one legacy transaction (see
+        /// `transfer_fits_a_legacy_transaction`).
         #[test]
         fn data_lengths() {
             assert_eq!(data_len::TRANSFER, 808);
@@ -342,6 +352,70 @@ mod tests {
                 (transfer.data.len(), transfer.accounts.len()),
                 (data_len::TRANSFER, 7)
             );
+        }
+
+        /// Legacy transaction size limit.
+        const PACKET_DATA_SIZE: usize = 1232;
+
+        /// Size of a signed legacy transaction carrying `ixs`, paid by `payer`.
+        #[allow(clippy::arithmetic_side_effects)]
+        fn tx_size(ixs: &[Instruction], payer: &Address) -> usize {
+            let message = solana_message::Message::new(ixs, Some(payer));
+            let sigs = message.header.num_required_signatures as usize;
+            // Signature count (one-byte short_vec below 128), signatures, message.
+            1 + 64 * sigs + message.serialize().len()
+        }
+
+        /// `SetComputeUnitLimit` and `SetComputeUnitPrice`, which a
+        /// transfer needs: its Poseidon calls exceed the default budget.
+        fn compute_budget() -> [Instruction; 2] {
+            let program_id = Address::from_str_const("ComputeBudget111111111111111111111111111111");
+            let mut limit = vec![2u8];
+            limit.extend_from_slice(&1_400_000u32.to_le_bytes());
+            let mut price = vec![3u8];
+            price.extend_from_slice(&1u64.to_le_bytes());
+            [limit, price].map(|data| Instruction {
+                program_id,
+                accounts: vec![],
+                data,
+            })
+        }
+
+        fn sample_transfer(payer: &Address) -> Instruction {
+            let pool = Address::new_from_array([9; 32]);
+            let e = [0u8; 32];
+            transfer(
+                &pool,
+                &config(),
+                payer,
+                &[0; PROOF_SIZE],
+                0,
+                &[e, [1; 32]],
+                &[e, e],
+                &[0; 256],
+                &[0; 2 * blob::RECIPIENT_LEN],
+            )
+        }
+
+        /// A transfer plus compute-budget instructions fits one legacy
+        /// transaction when its `payer` also pays the fee.
+        #[test]
+        fn transfer_fits_a_legacy_transaction() {
+            let payer = Address::new_from_array([10; 32]);
+            let [limit, price] = compute_budget();
+            let size = tx_size(&[limit, price, sample_transfer(&payer)], &payer);
+            assert!(size <= PACKET_DATA_SIZE, "{size} bytes");
+        }
+
+        /// A separate fee payer adds a signature and an account
+        /// and pushes it over: `payer` must be the fee payer.
+        #[test]
+        fn transfer_with_a_separate_fee_payer_does_not_fit() {
+            let payer = Address::new_from_array([10; 32]);
+            let relayer = Address::new_from_array([11; 32]);
+            let [limit, price] = compute_budget();
+            let size = tx_size(&[limit, price, sample_transfer(&payer)], &relayer);
+            assert!(size > PACKET_DATA_SIZE, "{size} bytes");
         }
 
         /// The custodian signs a burn only when it is forced.

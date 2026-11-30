@@ -1,4 +1,4 @@
-27
+34
 entrypoint
 config
 BN254
@@ -26,3 +26,10 @@ unshield/SGD
 verifier/SM
 Mollusk
 Poseidon
+plaintext/S
+Zcash
+diversifier/S
+unlinkable
+subtree/SM
+README
+deserialize/DGRS

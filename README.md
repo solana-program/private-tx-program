@@ -1,6 +1,6 @@
 # Private Transaction Program
 
-<a href="https://github.com/zz-sol/private-tx-program/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/zz-sol/private-tx-program/main.yml?logo=GitHub" /></a>
+<a href="https://github.com/solana-program/private-tx-program/actions/workflows/main.yml"><img src="https://img.shields.io/github/actions/workflow/status/solana-program/private-tx-program/main.yml?logo=GitHub" /></a>
 
 Shielded pools on Solana: a pool holds SPL tokens for its users without
 showing who owns how much.

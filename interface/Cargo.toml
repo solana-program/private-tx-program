@@ -16,10 +16,13 @@ publish = false
 client = ["dep:solana-instruction", "solana-address/curve25519"]
 
 [dependencies]
-solana-address = { version = "2.9.0", features = ["copy", "decode"] }
+solana-address = { version = "2.9.1", features = ["copy", "decode"] }
 solana-instruction = { version = "3.3.0", optional = true }
 solana-poseidon = "5.0.1"
 solana-program-error = "3.0.1"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+solana-message = { version = "3.1.0", features = ["bincode"] }
