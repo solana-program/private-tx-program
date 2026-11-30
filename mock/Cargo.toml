@@ -1,0 +1,28 @@
+[package]
+name = "private-tx-mock-prover"
+version = "0.0.0"
+description = "Mock Groth16 keys and proofs for the private transaction pool program, for tests only"
+readme = "README.md"
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+publish = false
+
+[dependencies]
+ark-bn254 = "0.6.0"
+ark-ec = "0.6.0"
+ark-ff = "0.6.0"
+ark-groth16 = "0.6.0"
+# Writes arkworks keys and proofs in the verifier program's on-chain format.
+# Same revision as the program's verifier dependency.
+groth16-convert = { git = "https://github.com/solana-program/groth16-verifier-program", rev = "8bd06b4fb07f636c1872993a99f1a296b23b69fa" }
+private-tx-pool-interface = { path = "../interface" }
+sha2 = "0.10.8"
+
+[dev-dependencies]
+solana-groth16-verify = { git = "https://github.com/solana-program/groth16-verifier-program", rev = "8bd06b4fb07f636c1872993a99f1a296b23b69fa", default-features = false, features = ["verify"] }
+
+[lints]
+workspace = true

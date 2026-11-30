@@ -7,8 +7,10 @@ on:
     branches: [main]
 
 env:
-  SBPF_PROGRAM_PACKAGES: "['program']"
-  RUST_PACKAGES: "['e2e', 'program']"
+  # `verifier` is the Groth16 verifier program the pool calls, fetched and
+  # built by `make build-sbf-verifier` for the tests to load.
+  SBPF_PROGRAM_PACKAGES: "['program', 'verifier']"
+  RUST_PACKAGES: "['e2e', 'interface', 'mock', 'program']"
 
 jobs:
   set_env:
