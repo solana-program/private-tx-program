@@ -75,6 +75,19 @@ impl Circuit {
 /// proof covers exactly the bytes that were published.
 pub mod blob {
     /// Recipient blob: `compressed ephemeral key (32) ‖ ciphertext (51)`.
+    ///
+    /// The ciphertext encrypts the note plaintext, laid out as in Zcash:
+    ///
+    /// | bytes | field       | what it is                                      |
+    /// | ----- | ----------- | ----------------------------------------------- |
+    /// | 8     | value       | the note's amount, `u64`                        |
+    /// | 11    | diversifier | picks which of the recipient's addresses it is  |
+    /// | 32    | rseed       | seed of the note's commitment randomness        |
+    ///
+    /// TODO: explain the diversifier (one spending key, many unlinkable
+    /// addresses) once the circuits define the address scheme, or drop
+    /// those 11 bytes if the note commitment does not use diversified
+    /// addresses.
     pub const RECIPIENT_LEN: usize = 32 + 8 + 11 + 32;
     /// Ciphertext field elements per note in the audit blob.
     pub const AUDIT_ELEMENTS: usize = 3;
@@ -193,6 +206,12 @@ pub fn transfer_sighash(
 /// `audit_hash` covers the audit blob, the pool's audit key and the hash of
 /// the recipient blob, so both ciphertexts are the ones the proof was made
 /// over.
+///
+/// Unlike burn and transfer, the statement does not name the pool (only its
+/// audit key, which pools may share), so a mint proof could be replayed
+/// into another pool. That is harmless: a mint needs the issuer's signature
+/// and moves the tokens of whoever replays it into the vault, and the proof only
+/// says the new note holds exactly what was deposited.
 pub fn mint_public_inputs(
     audit_pk: &[u8; 64],
     commitment: &[u8; FIELD_SIZE],

@@ -1,4 +1,4 @@
-24
+28
 entrypoint
 config
 BN254
@@ -23,3 +23,7 @@ syscall/S
 unshield/SGD
 verifier/SM
 Poseidon
+plaintext/S
+Zcash
+diversifier/S
+unlinkable
