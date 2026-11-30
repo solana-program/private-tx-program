@@ -1,0 +1,28 @@
+[package]
+name = "private-tx-pool-interface"
+version = "0.0.0"
+description = "Instructions, state and errors of the private transaction pool program"
+readme = "README.md"
+authors = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+publish = false
+
+[features]
+# Instruction builders and address derivations for callers. Needs an
+# allocator; the on-chain program leaves it off.
+client = ["dep:solana-instruction", "solana-address/curve25519"]
+
+[dependencies]
+solana-address = { version = "2.9.1", features = ["copy", "decode"] }
+solana-instruction = { version = "3.3.0", optional = true }
+solana-poseidon = "5.0.1"
+solana-program-error = "3.0.1"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+solana-message = { version = "3.1.0", features = ["bincode"] }

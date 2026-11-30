@@ -1,7 +1,7 @@
 
 [workspace]
 resolver = "2"
-members = ["e2e", "program"]
+members = ["e2e", "interface", "mock", "program"]
 
 [workspace.package]
 authors = ["Anza Maintainers <maintainers@anza.xyz>"]
@@ -14,7 +14,8 @@ edition = "2021"
 level = "warn"
 check-cfg = [
     'cfg(target_os, values("solana"))',
-    'cfg(feature, values("no-entrypoint"))',
+    'cfg(target_arch, values("bpf"))',
+    'cfg(feature, values("client", "no-entrypoint"))',
 ]
 
 [workspace.metadata.spellcheck]
