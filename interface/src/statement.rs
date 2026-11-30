@@ -10,7 +10,9 @@
 //! Whoever makes a proof builds the same list with the same functions.
 
 use {
-    crate::hash::{address_halves, domain, poseidon, u64_to_field, FIELD_SIZE, MAX_INPUTS},
+    crate::hash::{
+        address_halves, check_canonical, domain, poseidon, u64_to_field, FIELD_SIZE, MAX_INPUTS,
+    },
     solana_program_error::ProgramError,
 };
 
@@ -189,6 +191,7 @@ pub fn mint_public_inputs(
     audit_blob: &[u8; blob::audit_len(1)],
     enc_blob: &[u8; blob::RECIPIENT_LEN],
 ) -> Result<[[u8; FIELD_SIZE]; 3], ProgramError> {
+    check_canonical(&[commitment])?;
     let enc = enc_hash(enc_blob)?;
     let audit = audit_hash(audit_pk, audit_blob, &[enc])?;
     Ok([*commitment, u64_to_field(value), audit])
@@ -207,6 +210,7 @@ pub fn burn_public_inputs(
     value: u64,
     forced: bool,
 ) -> Result<[[u8; FIELD_SIZE]; 5], ProgramError> {
+    check_canonical(&[root, nullifier])?;
     let sighash = burn_sighash(pool, destination, nullifier, value)?;
     Ok([
         *root,
@@ -232,6 +236,13 @@ pub fn transfer_public_inputs(
     audit_blob: &[u8; blob::audit_len(2)],
     enc_blobs: &[u8; 2 * blob::RECIPIENT_LEN],
 ) -> Result<[[u8; FIELD_SIZE]; 7], ProgramError> {
+    check_canonical(&[
+        root,
+        &nullifiers[0],
+        &nullifiers[1],
+        &commitments[0],
+        &commitments[1],
+    ])?;
     let audit = audit_hash(audit_pk, audit_blob, &[])?;
     let enc = enc_hash(enc_blobs)?;
     let sighash = transfer_sighash(pool, nullifiers, commitments, &audit, &enc)?;
@@ -248,7 +259,10 @@ pub fn transfer_public_inputs(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use {
+        super::*,
+        crate::{error::PoolError, hash::MODULUS},
+    };
 
     fn element(i: u8) -> [u8; 32] {
         let mut e = [0u8; 32];
@@ -349,5 +363,61 @@ mod tests {
             audit_hash(&apk, &[0u8; 9 * 32], &[[0u8; 32]]),
             Err(ProgramError::InvalidInstructionData)
         );
+    }
+
+    /// `x + r` is the same field element as `x` but other bytes; as a
+    /// nullifier it would be a second PDA for the same note.
+    #[allow(clippy::arithmetic_side_effects)]
+    fn plus_modulus(x: &[u8; 32]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        let mut carry = 0u16;
+        for i in (0..32).rev() {
+            let s = x[i] as u16 + MODULUS[i] as u16 + carry;
+            out[i] = s as u8;
+            carry = s >> 8;
+        }
+        assert_eq!(carry, 0);
+        out
+    }
+
+    #[test]
+    fn statements_reject_non_canonical_elements() {
+        let bad = ProgramError::from(PoolError::NonCanonicalFieldElement);
+        let pool = [1u8; 32];
+        let apk = [0u8; 64];
+        let (root, nf, cm) = (element(1), element(2), element(3));
+        let big = |x: &[u8; 32]| plus_modulus(x);
+
+        assert_eq!(
+            mint_public_inputs(&apk, &big(&cm), 5, &[0; 160], &[0; blob::RECIPIENT_LEN])
+                .unwrap_err(),
+            bad
+        );
+
+        assert!(burn_public_inputs(&pool, &[2; 32], &root, &nf, 5, false).is_ok());
+        assert_eq!(
+            burn_public_inputs(&pool, &[2; 32], &big(&root), &nf, 5, false).unwrap_err(),
+            bad
+        );
+        assert_eq!(
+            burn_public_inputs(&pool, &[2; 32], &root, &big(&nf), 5, false).unwrap_err(),
+            bad
+        );
+
+        let transfer = |root: [u8; 32], nfs: [[u8; 32]; 2], cms: [[u8; 32]; 2]| {
+            transfer_public_inputs(
+                &pool,
+                &apk,
+                &root,
+                &nfs,
+                &cms,
+                &[0; 256],
+                &[0; 2 * blob::RECIPIENT_LEN],
+            )
+        };
+        assert!(transfer(root, [nf, nf], [cm, cm]).is_ok());
+        assert_eq!(transfer(big(&root), [nf, nf], [cm, cm]).unwrap_err(), bad);
+        assert_eq!(transfer(root, [nf, big(&nf)], [cm, cm]).unwrap_err(), bad);
+        assert_eq!(transfer(root, [nf, nf], [big(&cm), cm]).unwrap_err(), bad);
     }
 }

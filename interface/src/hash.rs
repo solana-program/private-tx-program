@@ -7,6 +7,11 @@
 //! modulus. An input at or above the modulus is rejected
 //! ([`PoolError::PoseidonFailed`]).
 //!
+//! Values that are used *as bytes* as well as field elements (a nullifier is
+//! a PDA seed, a root is compared byte for byte) must also be checked with
+//! [`is_canonical`]: `x` and `x + r` are the same field element but different
+//! bytes, so without the check one note would have two nullifier PDAs.
+//!
 //! Every call is domain-separated: its first input is a constant tag
 //! ([`domain`]), so a hash made for one purpose can never be passed off as a
 //! hash made for another.
@@ -19,6 +24,30 @@ use {
 
 /// Size of a field element in bytes.
 pub const FIELD_SIZE: usize = 32;
+
+/// The BN254 scalar field modulus `r`, big-endian.
+pub const MODULUS: [u8; FIELD_SIZE] = [
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+];
+
+/// Whether `x`, read big-endian, is below [`MODULUS`]: the one encoding of
+/// its field element.
+pub fn is_canonical(x: &[u8; FIELD_SIZE]) -> bool {
+    // Arrays compare lexicographically, which for big-endian bytes is
+    // numeric order.
+    *x < MODULUS
+}
+
+/// Errors with [`PoolError::NonCanonicalFieldElement`] unless every one of
+/// `xs` is canonical.
+pub fn check_canonical(xs: &[&[u8; FIELD_SIZE]]) -> Result<(), ProgramError> {
+    if xs.iter().all(|x| is_canonical(x)) {
+        Ok(())
+    } else {
+        Err(PoolError::NonCanonicalFieldElement.into())
+    }
+}
 
 /// Most inputs one Poseidon call takes, the tag included.
 pub const MAX_INPUTS: usize = 12;

@@ -36,6 +36,8 @@ pub enum PoolError {
     InvalidVaultAccount = 13,
     /// A transfer spends the same note twice.
     DuplicateNullifier = 14,
+    /// A root, nullifier or commitment is not below the field modulus.
+    NonCanonicalFieldElement = 15,
 }
 
 impl From<PoolError> for ProgramError {
