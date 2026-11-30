@@ -17,20 +17,68 @@
 //! [328  ..  336]  supply           u64 LE, minted minus burned
 //! [336  ..  344]  next_index       u64 LE, leaves appended so far
 //! [344  ..  352]  root_pos         u64 LE, next root-history slot
-//! [352  .. 1376]  filled[32]       rightmost filled node per height
-//! [1376 .. 2400]  zeros[32]        empty subtree per height (zeros[0] = 0)
-//! [2400 .. 4448]  roots[64]        ring of recent roots, BE field elements
+//! [352  .. 1376]  filled[DEPTH]    rightmost filled node per height
+//! [1376 .. 2400]  zeros[DEPTH]     empty subtree per height (zeros[0] = 0)
+//! [2400 .. 4448]  roots[ROOT_HISTORY]  ring of recent roots, BE field elements
 //! ```
+//!
+//! The offsets are for a [`DEPTH`] of 32 and a [`ROOT_HISTORY`] of 64. Everything
+//! from `filled` on moves with those two; the code derives every offset from
+//! them, and a compile-time check fails if this table falls out of date.
 //!
 //! The vault is an SPL Token account owned by the vault authority PDA
 //! `["vault", pool]`, so only this program can move its balance. `supply`
 //! equals the vault balance as long as nothing else deposits into it.
 //!
-//! The tree is the standard append-only construction: `filled[h]` is the
-//! left sibling an append at height `h` would need when the new node is a
-//! right child, and `zeros[h]` the right sibling when it is a left child.
-//! Leaf index bit `h` picks the side at height `h`, exactly as
-//! the circuits define the path, so the roots agree with theirs.
+//! # The commitment tree
+//!
+//! The tree has `2^DEPTH` leaves ([`DEPTH`] is 32) but the account stores
+//! none of them, only `2 * DEPTH` hashes. That works because leaves are only ever appended, left to right.
+//! Appending a leaf changes just the nodes on its path to the root, and
+//! each of those is the hash of the path node below it and a sibling. Every
+//! sibling on that path is one of two kinds:
+//!
+//! - to the **left**, a subtree that is already full. Nothing will be added
+//!   to it again, so its hash is final: `filled[h]`.
+//! - to the **right**, a subtree with nothing in it yet. Its hash depends
+//!   only on its height: `zeros[0] = 0`, `zeros[h] = H(zeros[h-1],
+//!   zeros[h-1])`, computed once at initialization.
+//!
+//! ```text
+//!                  root
+//!             /            \
+//!         N(A..D)         N(E,0..)    appending E (index 4 = 0b100):
+//!         /    \          /     \       h = 2: sibling on the left, full
+//!     N(AB)  N(CD)    N(E,0)   N(0,0)   h = 1: sibling on the right, empty
+//!     / \    / \      / \      / \      h = 0: sibling on the right, empty
+//!    A   B  C   D    E   0    0   0
+//! ```
+//!
+//! Bit `h` of the leaf index picks the side at height `h` (1: the sibling is
+//! `filled[h]`, 0: it is `zeros[h]`), exactly as the circuits define the
+//! path, so the roots agree with theirs.
+//!
+//! `filled[h]` stays correct because every append walks all heights: where
+//! its node is a left child it overwrites `filled[h]` with that node, where
+//! it is a right child it reads it. While leaves fill a left subtree, each
+//! append overwrites `filled[h]` with that subtree's latest hash; the last
+//! one writes its final hash, and the next append, the first in the right
+//! subtree, reads it. Above, `filled[2]` was last written when `D` went in,
+//! as `N(A..D)`.
+//!
+//! So an append costs `DEPTH` Poseidon calls and the account stays a fixed
+//! size. What this gives up:
+//!
+//! - **No Merkle paths on-chain.** A spender needs the siblings along their
+//!   own leaf's path, including leaves appended after it. Clients rebuild
+//!   the tree off-chain from the commitments published in `Mint` and
+//!   `Transfer` instruction data.
+//! - **No updating or removing a leaf**: that would change a subtree
+//!   `filled` treats as final. Spending a note never needs it. The note
+//!   stays in the tree and its nullifier PDA marks it spent.
+//! - **Only the latest root is computed.** Older roots exist only because
+//!   [`Pool::append`] records each new one in the `roots` ring, which keeps
+//!   the last [`ROOT_HISTORY`].
 
 // Every offset and index below is bounded by the layout constants, and the
 // supply counter uses checked arithmetic.
@@ -72,6 +120,16 @@ pub const FILLED_OFFSET: usize = ROOT_POS_OFFSET + 8;
 pub const ZEROS_OFFSET: usize = FILLED_OFFSET + DEPTH * FIELD_SIZE;
 pub const ROOTS_OFFSET: usize = ZEROS_OFFSET + DEPTH * FIELD_SIZE;
 pub const POOL_ACCOUNT_LEN: usize = ROOTS_OFFSET + ROOT_HISTORY * FIELD_SIZE;
+
+// The layout table in the module docs, checked: change `DEPTH` or
+// `ROOT_HISTORY` and these fail until the table is updated.
+const _: () = {
+    assert!(SUPPLY_OFFSET == 328);
+    assert!(FILLED_OFFSET == 352);
+    assert!(ZEROS_OFFSET == 1376);
+    assert!(ROOTS_OFFSET == 2400);
+    assert!(POOL_ACCOUNT_LEN == 4448);
+};
 
 /// A nullifier account holds its discriminator and nothing else.
 pub const NULLIFIER_ACCOUNT_LEN: usize = 1;
@@ -126,6 +184,31 @@ pub struct PoolConfig {
 }
 
 /// Mutable view over a pool account's data.
+///
+/// A pool is an account. It holds:
+///
+/// - its configuration, fixed at creation ([`PoolConfig`]): who signs
+///   mints and forced burns, the three verifying keys, the token mint and
+///   vault, and the audit key;
+/// - the `supply` counter, minted minus burned;
+/// - the commitment tree's frontier: `filled` and `zeros`, enough to append
+///   the next leaf and compute the new root ([`Pool::append`]);
+/// - the last [`ROOT_HISTORY`] roots, a ring a proof may name any root from
+///   ([`Pool::knows_root`], [`Pool::find_root`]).
+///
+/// What it does not hold:
+///
+/// - the tree's leaves. Commitments are published in `Mint` and `Transfer`
+///   instruction data; clients rebuild the tree from them off-chain to get
+///   their Merkle paths.
+/// - the nullifiers. Each spent note's nullifier is its own PDA,
+///   `[NULLIFIER_SEED, pool, nullifier]`, created by the program; the
+///   account existing is what marks the note spent.
+/// - the tokens. They sit in the vault, an SPL Token account owned by the
+///   PDA `[VAULT_SEED, pool]`.
+///
+/// The view reads and writes fields at fixed offsets in the borrowed bytes,
+/// without deserializing them, so the program works on the account in place.
 pub struct Pool<'a> {
     data: &'a mut [u8],
 }
